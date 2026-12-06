@@ -9,6 +9,9 @@ import {
   flipXForRed,
   flipRotForRed,
 } from '../config/fields';
+import type { DriveConfig } from '../sim/driveConfig';
+import { simulateDrive, type SimSegment } from '../sim/driveSim';
+import type { SimSettings } from './Viewer';
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -259,8 +262,58 @@ function WaypointMarker({ wp, index, cfg, scale, active, ghost, showPosTolerance
   );
 }
 
+/** Trim `dist` image-px of arc length off each end of a polyline. */
+function trimPolyline(pts: [number, number][], dist: number): [number, number][] {
+  const trimStart = (p: [number, number][]): [number, number][] => {
+    let left = dist;
+    for (let i = 0; i < p.length - 1; i++) {
+      const [ax, ay] = p[i], [bx, by] = p[i + 1];
+      const seg = Math.hypot(bx - ax, by - ay);
+      if (seg >= left) {
+        const t = seg > 0 ? left / seg : 0;
+        return [[ax + (bx - ax) * t, ay + (by - ay) * t], ...p.slice(i + 1)];
+      }
+      left -= seg;
+    }
+    return p.slice(-1);
+  };
+  return trimStart(trimStart(pts).reverse()).reverse();
+}
+
+function polylineLength(pts: [number, number][]): number {
+  let len = 0;
+  for (let i = 1; i < pts.length; i++) len += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+  return len;
+}
+
+/** Point at the middle of a polyline, by arc length. */
+function polylineMidpoint(pts: [number, number][]): [number, number] {
+  let left = polylineLength(pts) / 2;
+  for (let i = 1; i < pts.length; i++) {
+    const [ax, ay] = pts[i - 1], [bx, by] = pts[i];
+    const seg = Math.hypot(bx - ax, by - ay);
+    if (seg >= left) {
+      const t = seg > 0 ? left / seg : 0;
+      return [ax + (bx - ax) * t, ay + (by - ay) * t];
+    }
+    left -= seg;
+  }
+  return pts[pts.length - 1];
+}
+
+/** A point roughly `dist` back from the end of a polyline, to aim the arrowhead. */
+function pointBeforeEnd(pts: [number, number][], dist: number): [number, number] {
+  const [ex, ey] = pts[pts.length - 1];
+  for (let i = pts.length - 2; i >= 0; i--) {
+    if (Math.hypot(pts[i][0] - ex, pts[i][1] - ey) >= dist) return pts[i];
+  }
+  return pts[0];
+}
+
 interface PathLinesProps {
   waypoints: DriveWaypoint[];
+  /** Simulated path per waypoint (index-aligned); null to draw straight lines. */
+  simSegments: (SimSegment | null)[] | null;
   rangeStart: number;
   rangeEnd: number;
   cfg: FieldConfig;
@@ -268,7 +321,7 @@ interface PathLinesProps {
   showSpeed: boolean;
 }
 
-function PathLines({ waypoints, rangeStart, rangeEnd, cfg, scale, showSpeed }: PathLinesProps) {
+function PathLines({ waypoints, simSegments, rangeStart, rangeEnd, cfg, scale, showSpeed }: PathLinesProps) {
   const lines: React.ReactNode[] = [];
 
   for (let i = rangeStart + 1; i <= rangeEnd; i++) {
@@ -276,29 +329,35 @@ function PathLines({ waypoints, rangeStart, rangeEnd, cfg, scale, showSpeed }: P
     const curr = waypoints[i].pose;
     if (prev.kind !== 'literal' || curr.kind !== 'literal') continue;
 
-    const [x1, y1] = fieldToImagePx(cfg, prev.x, prev.y);
-    const [x2, y2] = fieldToImagePx(cfg, curr.x, curr.y);
+    const sim = simSegments?.[i] ?? null;
+    const pts: [number, number][] = sim && sim.points.length > 1
+      ? sim.points.map(([fx, fy]) => fieldToImagePx(cfg, fx, fy))
+      : [fieldToImagePx(cfg, prev.x, prev.y), fieldToImagePx(cfg, curr.x, curr.y)];
     const color   = speedColor(waypoints[i].speedScaling);
     const lw      = 3.0 / scale;
 
-    const dx = x2 - x1, dy = y2 - y1;
-    const len = Math.sqrt(dx * dx + dy * dy);
+    const len = polylineLength(pts);
     if (len < 1) continue;
 
     const shrink = Math.min(14 / scale, len * 0.15);
-    const ux = dx / len, uy = dy / len;
-    const lx1 = x1 + ux * shrink, ly1 = y1 + uy * shrink;
-    const lx2 = x2 - ux * shrink, ly2 = y2 - uy * shrink;
-    const mx  = (lx1 + lx2) / 2,  my  = (ly1 + ly2) / 2;
-
+    const trimmed = trimPolyline(pts, shrink);
+    const [lx2, ly2] = trimmed[trimmed.length - 1];
     const ahSize  = 9 / scale;
+    const [ax, ay] = pointBeforeEnd(trimmed, ahSize);
+    const [mx, my] = polylineMidpoint(trimmed);
+
     const badgeW  = 36 / scale, badgeH = 14 / scale;
     const fontSize = 8 / scale;
 
     lines.push(
       <g key={i}>
-        <line x1={lx1} y1={ly1} x2={lx2} y2={ly2} stroke={color} strokeWidth={lw} strokeLinecap="round" />
-        <polygon points={arrowHeadPoints(lx1, ly1, lx2, ly2, ahSize)} fill={color} />
+        <polyline
+          points={trimmed.map(([x, y]) => `${x},${y}`).join(' ')}
+          fill="none" stroke={color} strokeWidth={lw}
+          strokeLinecap="round" strokeLinejoin="round"
+          strokeDasharray={sim?.timedOut ? `${8 / scale} ${6 / scale}` : undefined}
+        />
+        <polygon points={arrowHeadPoints(ax, ay, lx2, ly2, ahSize)} fill={color} />
         {showSpeed && len > 60 / scale && (
           <g>
             <rect x={mx - badgeW / 2} y={my - badgeH / 2} width={badgeW} height={badgeH}
@@ -402,7 +461,7 @@ function PickerPanel({ pose, rotation, onClose }: PickerPanelProps) {
 
 // ─── Waypoint tooltip ─────────────────────────────────────────────────────────
 
-function WaypointTooltip({ wp, x, y }: { wp: DriveWaypoint; x: number; y: number }) {
+function WaypointTooltip({ wp, sim, x, y }: { wp: DriveWaypoint; sim: SimSegment | null; x: number; y: number }) {
   const pose = wp.pose;
   return (
     <div className="tooltip field-waypoint-tooltip" style={{ left: x, top: y }}>
@@ -422,6 +481,15 @@ function WaypointTooltip({ wp, x, y }: { wp: DriveWaypoint; x: number; y: number
             <tr><td>Speed</td><td style={{ color: speedColor(wp.speedScaling) }}>{Math.round(wp.speedScaling * 100)}%</td></tr>
             <tr><td>Pos tol</td><td>±{(wp.posTolMeters * 100).toFixed(0)} cm</td></tr>
             <tr><td>Rot tol</td><td>±{wp.rotTolDeg.toFixed(0)}°</td></tr>
+            {sim && (
+              <tr>
+                <td>Est. time</td>
+                <td>{sim.timedOut ? `never settles (>${sim.duration.toFixed(0)} s)` : `~${sim.duration.toFixed(1)} s`}</td>
+              </tr>
+            )}
+            {sim && (
+              <tr><td>Entry speed</td><td>{sim.startSpeed.toFixed(1)} m/s{wp.stopBefore ? ' (stopped)' : ''}</td></tr>
+            )}
           </tbody>
         </table>
       ) : (
@@ -448,9 +516,13 @@ interface Props {
   showPosTolerance: boolean;
   showRotTolerance: boolean;
   showSpeed: boolean;
+  /** Draw simulated (curved) paths instead of straight lines. */
+  simulatePaths: boolean;
+  driveConfig: DriveConfig;
+  simSettings: SimSettings;
 }
 
-export function FieldView({ command, waypoints: rawWaypoints, hoveredIndex, onHoverIndex, redAlliance, showPosTolerance, showRotTolerance, showSpeed }: Props) {
+export function FieldView({ command, waypoints: rawWaypoints, hoveredIndex, onHoverIndex, redAlliance, showPosTolerance, showRotTolerance, showSpeed, simulatePaths, driveConfig, simSettings }: Props) {
   const cfg = ACTIVE_FIELD;
 
   // ── Zoom / pan ──────────────────────────────────────────────────────────────
@@ -644,6 +716,29 @@ export function FieldView({ command, waypoints: rawWaypoints, hoveredIndex, onHo
     [rawWaypoints, redAlliance, cfg],
   );
 
+  // Simulate the whole chain of drive commands, so speed carries between them.
+  const simSegments = useMemo(() => {
+    if (!simulatePaths) return null;
+    // Simulate up to the first pose we can't resolve; the robot's position is unknown after it.
+    const targets = [];
+    for (const wp of waypoints) {
+      if (wp.pose.kind !== 'literal') break;
+      targets.push({
+        x: wp.pose.x, y: wp.pose.y, rotation: wp.pose.rotation,
+        speedScaling: wp.speedScaling, posTolMeters: wp.posTolMeters,
+        rotTolDeg: wp.rotTolDeg, stopBefore: wp.stopBefore,
+      });
+    }
+    const segments = simulateDrive(targets, driveConfig, {
+      batteryVoltage: simSettings.batteryVoltage,
+      otherLoad: simSettings.otherLoad,
+      mass: simSettings.mass,
+      hardware: driveConfig.hardware.find(h => h.name === simSettings.robot) ?? driveConfig.hardware[0],
+    });
+    while (segments.length < waypoints.length) segments.push(null);
+    return segments;
+  }, [simulatePaths, waypoints, driveConfig, simSettings]);
+
   useEffect(() => {
     setRangeStart(0);
     setRangeEnd(Math.max(0, waypoints.length - 1));
@@ -701,6 +796,7 @@ export function FieldView({ command, waypoints: rawWaypoints, hoveredIndex, onHo
           >
             <PathLines
               waypoints={waypoints}
+              simSegments={simSegments}
               rangeStart={rangeStart}
               rangeEnd={rangeEnd}
               cfg={cfg}
@@ -751,7 +847,11 @@ export function FieldView({ command, waypoints: rawWaypoints, hoveredIndex, onHo
 
         {/* Waypoint tooltip */}
         {hoveredWp && (
-          <WaypointTooltip wp={hoveredWp} x={mousePos.x} y={mousePos.y} />
+          <WaypointTooltip
+            wp={hoveredWp}
+            sim={fieldHoveredIndex !== null ? simSegments?.[fieldHoveredIndex] ?? null : null}
+            x={mousePos.x} y={mousePos.y}
+          />
         )}
 
         {/* Coordinate picker panel */}
