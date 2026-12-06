@@ -484,7 +484,7 @@ function WaypointTooltip({ wp, sim, x, y }: { wp: DriveWaypoint; sim: SimSegment
             {sim && (
               <tr>
                 <td>Est. time</td>
-                <td>{sim.timedOut ? `never settles (>${sim.duration.toFixed(0)} s)` : `${sim.duration.toFixed(2)} s`}</td>
+                <td>{sim.timedOut ? `never settles (>${sim.duration.toFixed(0)} s)` : `~${sim.duration.toFixed(1)} s`}</td>
               </tr>
             )}
             {sim && (
@@ -719,21 +719,24 @@ export function FieldView({ command, waypoints: rawWaypoints, hoveredIndex, onHo
   // Simulate the whole chain of drive commands, so speed carries between them.
   const simSegments = useMemo(() => {
     if (!simulatePaths) return null;
-    const sims = waypoints.flatMap(wp => wp.pose.kind === 'literal'
-      ? [{
-          x: wp.pose.x, y: wp.pose.y, rotation: wp.pose.rotation,
-          speedScaling: wp.speedScaling, posTolMeters: wp.posTolMeters,
-          rotTolDeg: wp.rotTolDeg, stopBefore: wp.stopBefore,
-        }]
-      : []);
-    // extractWaypoints only yields literal poses, so indices line up.
-    if (sims.length !== waypoints.length) return null;
-    return simulateDrive(sims, driveConfig, {
+    // Simulate up to the first pose we can't resolve; the robot's position is unknown after it.
+    const targets = [];
+    for (const wp of waypoints) {
+      if (wp.pose.kind !== 'literal') break;
+      targets.push({
+        x: wp.pose.x, y: wp.pose.y, rotation: wp.pose.rotation,
+        speedScaling: wp.speedScaling, posTolMeters: wp.posTolMeters,
+        rotTolDeg: wp.rotTolDeg, stopBefore: wp.stopBefore,
+      });
+    }
+    const segments = simulateDrive(targets, driveConfig, {
       batteryVoltage: simSettings.batteryVoltage,
       otherLoad: simSettings.otherLoad,
       mass: simSettings.mass,
       hardware: driveConfig.hardware.find(h => h.name === simSettings.robot) ?? driveConfig.hardware[0],
     });
+    while (segments.length < waypoints.length) segments.push(null);
+    return segments;
   }, [simulatePaths, waypoints, driveConfig, simSettings]);
 
   useEffect(() => {

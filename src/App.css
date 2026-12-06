@@ -705,6 +705,10 @@ code {
   cursor: pointer;
 }
 
+.sim-warning {
+  color: #fbbf24;
+}
+
 .sim-setting {
   display: flex;
   align-items: center;

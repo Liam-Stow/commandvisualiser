@@ -61,6 +61,8 @@ export interface DriveConfig {
   hardware: DriveHardware[];
   /** Constant names that were read from the project, rather than defaulted. */
   foundNames: string[];
+  /** Things in the project the simulation couldn't use as written. */
+  warnings: string[];
 }
 
 /** The 2026 comp bot: Kraken X60 (FOC) on SDS L2, from the example project. */
@@ -90,6 +92,7 @@ export const DEFAULT_DRIVE_CONFIG: DriveConfig = {
   moduleRadius: Math.hypot(0.281, 0.281),
   hardware: [DEFAULT_HARDWARE],
   foundNames: [],
+  warnings: [],
 };
 
 // ─── Unit parsing ─────────────────────────────────────────────────────────────
@@ -172,7 +175,8 @@ interface MotorControllerConfig {
 }
 
 /** What one source file contributes; merged across files by buildDriveConfig. */
-export interface DriveConfigPart extends Partial<Omit<DriveConfig, 'hardware'>> {
+export interface DriveConfigPart extends Partial<Omit<DriveConfig, 'hardware' | 'warnings'>> {
+  warnings?: string[];
   gearRatio?: number;
   turnGearRatio?: number;
   /** Per robot ("Comp", "Practice", "Robot"): motors and wheel radius. */
@@ -251,6 +255,8 @@ export function extractDriveConfig(rawCode: string): DriveConfigPart {
         out.robots ??= {};
         (out.robots[robot] ??= {})[key] = motor;
         found.push(name);
+      } else if (motor) {
+        (out.warnings ??= []).push(`${name}: unknown motor DCMotor::${motor}(), using the default instead.`);
       }
     }
     const wheelInit = findDefinition(code, `${prefix}WHEEL_RADIUS`);
@@ -305,14 +311,15 @@ export function extractDriveConfig(rawCode: string): DriveConfigPart {
 
 /** Merge per-file results over the defaults. */
 export function buildDriveConfig(parts: DriveConfigPart[]): DriveConfig {
-  const cfg: DriveConfig = { ...DEFAULT_DRIVE_CONFIG, hardware: [], foundNames: [] };
+  const cfg: DriveConfig = { ...DEFAULT_DRIVE_CONFIG, hardware: [], foundNames: [], warnings: [] };
   let gearRatio: number | undefined;
   let turnGearRatio: number | undefined;
   const robots: Record<string, RobotPart> = {};
   const controllers: Record<string, MotorControllerConfig> = {};
 
   for (const part of parts) {
-    const { foundNames, robots: r, controllers: c, gearRatio: g, turnGearRatio: tg, ...rest } = part;
+    const { foundNames, warnings, robots: r, controllers: c, gearRatio: g, turnGearRatio: tg, ...rest } = part;
+    if (warnings) cfg.warnings.push(...warnings);
     if (tg !== undefined) turnGearRatio = tg;
     Object.assign(cfg, rest);
     if (foundNames) cfg.foundNames.push(...foundNames);
@@ -351,6 +358,15 @@ export function buildDriveConfig(parts: DriveConfigPart[]): DriveConfig {
       turnKP: controllers[`${controllerFamily(r.turnMotor ?? DEFAULT_HARDWARE.turnMotor)}Turn`]?.turnKP
         ?? DEFAULT_HARDWARE.turnKP,
     });
+    // kV is volts per wheel turn per second; flag values far from what the motor needs.
+    const kV = cfg.hardware[cfg.hardware.length - 1].kV;
+    if (kV > 2 * idealKV || kV < 0.5 * idealKV) {
+      const label = name === 'Robot' ? 'Drive' : `${name} bot drive`;
+      cfg.warnings.push(
+        `${label} kV is ${kV}, but a ${motor} on ${+gr.toFixed(2)}:1 needs about ${idealKV.toFixed(2)} ` +
+        'volts per wheel turn per second. Check its units: paths will be wrong.',
+      );
+    }
   }
   return cfg;
 }

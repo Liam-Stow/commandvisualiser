@@ -86,9 +86,13 @@ function ViewerHeader({
   simSettings, setSimSettings,
 }: HeaderProps) {
   const set = (patch: Partial<SimSettings>) => setSimSettings({ ...simSettings, ...patch });
-  const simTitle = driveConfig.foundNames.length > 0
-    ? `Curve paths using a simulation of the drive-to-pose controller.\nRead from project: ${driveConfig.foundNames.join(', ')}`
-    : 'Curve paths using a simulation of the drive-to-pose controller.\nNo DrivebaseConfig constants found in the project: using defaults.';
+  const simTitle = [
+    'Curve paths using a simulation of the drive-to-pose controller.',
+    driveConfig.foundNames.length > 0
+      ? `Read from project: ${driveConfig.foundNames.join(', ')}`
+      : 'No drivebase constants found in the project: using defaults.',
+    ...driveConfig.warnings.map(w => `⚠ ${w}`),
+  ].join('\n');
   return (
     <div className="viewer-header">
       {/* Command name */}
@@ -119,6 +123,7 @@ function ViewerHeader({
             <label className="toggle-label" title={simTitle}>
               <input type="checkbox" checked={simulatePaths} onChange={e => setSimulatePaths(e.target.checked)} />
               Sim Paths
+              {driveConfig.warnings.length > 0 && <span className="sim-warning">⚠</span>}
             </label>
             {simulatePaths && (
               <>

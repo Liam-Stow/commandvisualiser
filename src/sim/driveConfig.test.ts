@@ -129,10 +129,29 @@ describe('next year\'s template layout', () => {
     expect(comp).toMatchObject({ kS: 0.1, kV: 0.8, kP: 0.02, statorLimit: 90, supplyLimit: 45, turnKP: 60 });
   });
 
+  it('has nothing to warn about', () => {
+    expect(cfg.warnings).toEqual([]);
+  });
+
   it('reads the practice bot\'s SPARK drive and turn settings', () => {
     const practice = cfg.hardware[1];
     expect(practice.motor).toBe('NEO');
     expect(practice.wheelRadius).toBeCloseTo(0.0495);
     expect(practice).toMatchObject({ kS: 0, kV: 0.9, kP: 0.072, statorLimit: 40, supplyLimit: Infinity, turnKP: 50 });
+  });
+});
+
+describe('warnings', () => {
+  it('flags an unknown motor and falls back to the default', () => {
+    const cfg = buildDriveConfig([extractDriveConfig(
+      'static constexpr wpi::math::DCMotor COMP_DRIVE_MOTOR = wpi::math::DCMotor::MyMotor();')]);
+    expect(cfg.hardware[0].motor).toBe(DEFAULT_DRIVE_CONFIG.hardware[0].motor);
+    expect(cfg.warnings).toEqual([expect.stringContaining('DCMotor::MyMotor()')]);
+  });
+
+  it('flags a kV far from what the motor needs', () => {
+    const cfg = buildDriveConfig([extractDriveConfig(NEXT_YEAR_MODULE_H), extractDriveConfig(
+      NEXT_YEAR_MODULE_CPP.replace('feedForward.kV = 0.9', 'feedForward.kV = 10.152'))]);
+    expect(cfg.warnings).toEqual([expect.stringMatching(/^Practice bot drive kV is 10\.152/)]);
   });
 });

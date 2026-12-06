@@ -1,10 +1,10 @@
 import { describe, it, expect } from 'vitest';
-import { simulateDrive, type SimWaypoint, type SimSegment } from './driveSim';
+import { simulateDrive, type SimPoseTarget, type SimSegment } from './driveSim';
 import { DEFAULT_DRIVE_CONFIG } from './driveConfig';
 
 const cfg = DEFAULT_DRIVE_CONFIG;
 
-function wp(x: number, y: number, rotation = 0, extra: Partial<SimWaypoint> = {}): SimWaypoint {
+function wp(x: number, y: number, rotation = 0, extra: Partial<SimPoseTarget> = {}): SimPoseTarget {
   return { x, y, rotation, speedScaling: 1, posTolMeters: 0.02, rotTolDeg: 2, ...extra };
 }
 
@@ -87,6 +87,12 @@ describe('simulateDrive', () => {
     expect(top).toBeGreaterThan(3);
   });
 
+  it('stops simulating after a command that never settles', () => {
+    const out = simulateDrive([wp(0, 0), wp(1, 0, 0, { posTolMeters: 0, rotTolDeg: 0 }), wp(2, 0)], cfg, { maxCommandTime: 1 });
+    expect(out[1]!.timedOut).toBe(true);
+    expect(out[2]).toBeNull();
+  });
+
   it('reports a timeout when the tolerance can never be met', () => {
     const [, seg] = simulateDrive([wp(0, 0), wp(1, 0, 0, { posTolMeters: 0, rotTolDeg: 0 })], cfg, { maxCommandTime: 1 });
     expect(seg!.timedOut).toBe(true);
@@ -124,7 +130,7 @@ describe('simulateDrive vs AUSC Q60 log', () => {
     [3.60, 0.59, 180, 1.0, 0.20,  5, 0.10, 1.21],
   ];
 
-  function run(start: SimWaypoint, steps: Step[]) {
+  function run(start: SimPoseTarget, steps: Step[]) {
     const wps = [start, ...steps.map(([x, y, rot, s, pt, rt]) => wp(x, y, rot, { speedScaling: s, posTolMeters: pt, rotTolDeg: rt }))];
     const segs = simulateDrive(wps, cfg).slice(1) as SimSegment[];
     return segs.map((seg, i) => ({

@@ -31,7 +31,7 @@ import { MOTORS, motorConstants } from './motors';
  * while it's still moving: that leftover speed is what bends the next path.
  */
 
-export interface SimWaypoint {
+export interface SimPoseTarget {
   x: number;
   y: number;
   /** Target heading (degrees). */
@@ -80,6 +80,7 @@ export interface DriveSimOptions {
 export const DEFAULT_BATTERY_VOLTAGE = 12.3;
 /** Battery plus wiring, from PDH voltage vs current in AUSC 2026 Q60 (typically 0.015–0.03 Ω). */
 export const DEFAULT_BATTERY_RESISTANCE = 0.021;
+// TODO: read robot mass from drivebaseConfig once it moves there from SIM_ROBOT_MASS.
 export const DEFAULT_MASS = 60;
 /** Non-drive current through auto in AUSC 2026 Q60 (PDH total minus drive supply current). */
 export const DEFAULT_OTHER_LOAD = 40;
@@ -119,15 +120,17 @@ function slew(prev: number, target: number, maxStep: number): number {
 }
 
 /**
- * Simulate driving through `waypoints` in order, starting at rest on the first.
- * Returns one entry per waypoint; entry 0 is null since the robot starts there.
+ * Simulate driving to each target pose in order, starting at rest on the first.
+ * Returns one entry per target; entry 0 is null since the robot starts there.
+ * If a command never gets within tolerance the robot code would wait on it
+ * forever, so simulation stops there and later entries are null.
  */
 export function simulateDrive(
-  waypoints: SimWaypoint[],
+  targets: SimPoseTarget[],
   cfg: DriveConfig,
   opts: DriveSimOptions = {},
 ): (SimSegment | null)[] {
-  if (waypoints.length === 0) return [];
+  if (targets.length === 0) return [];
   const dt = opts.dt ?? 0.02;
   const maxTime = opts.maxCommandTime ?? 15;
   const vRest = opts.batteryVoltage ?? DEFAULT_BATTERY_VOLTAGE;
@@ -151,8 +154,8 @@ export function simulateDrive(
   const rotPid = new Pid(cfg.rotationPid);
 
   // Robot state (field frame). Heading in radians.
-  let x = waypoints[0].x, y = waypoints[0].y;
-  let heading = (opts.startRotation ?? waypoints[0].rotation) * Math.PI / 180;
+  let x = targets[0].x, y = targets[0].y;
+  let heading = (opts.startRotation ?? targets[0].rotation) * Math.PI / 180;
   let vx = 0, vy = 0, omega = 0;
   // Slew limiter state (these persist between commands on the robot).
   let lx = 0, ly = 0, lw = 0;
@@ -204,7 +207,10 @@ export function simulateDrive(
         const along = ux * dx + uy * dy;
         const side = -ux * dy + uy * dx;
         const fAlong = motorForce(target, along);
-        const fSide = Math.max(-gripForce, Math.min(gripForce, -side * mass / 8 / h));
+        // Tyre grip: each module carries a quarter of the mass, and the force
+        // removes half its sideways slip per substep (all of it overshoots once
+        // the four modules couple through rotation), capped at what grip allows.
+        const fSide = Math.max(-gripForce, Math.min(gripForce, -side * (mass / 4) / 2 / h));
         const fmx = fAlong * dx - fSide * dy, fmy = fAlong * dy + fSide * dx;
         fx += fmx; fy += fmy;
         torque += rx * fmy - ry * fmx;
@@ -221,8 +227,8 @@ export function simulateDrive(
 
   const out: (SimSegment | null)[] = [null];
 
-  for (let i = 1; i < waypoints.length; i++) {
-    const wp = waypoints[i];
+  for (let i = 1; i < targets.length; i++) {
+    const wp = targets[i];
     if (wp.stopBefore) { vx = 0; vy = 0; omega = 0; }
 
     const targetHeadingTurns = wp.rotation / 360;
@@ -274,7 +280,9 @@ export function simulateDrive(
     points.push([x, y]);
 
     out.push({ points, duration: t, startSpeed, timedOut });
+    if (timedOut) break;
   }
+  while (out.length < targets.length) out.push(null);
 
   return out;
 }
