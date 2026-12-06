@@ -17,6 +17,11 @@ export interface DriveWaypoint {
   raw: string;
   /** id of the LeafNode this waypoint came from — used for cross-highlighting */
   nodeId: string;
+  /**
+   * Another command runs in sequence between the previous drive command and
+   * this one, so the robot is assumed to have stopped first.
+   */
+  stopBefore?: boolean;
 }
 
 // ─── Unit parsing ─────────────────────────────────────────────────────────────
@@ -201,8 +206,18 @@ export function extractWaypoints(
       return [];
     }
 
-    case 'sequence':
-      return node.children.flatMap(c => extractWaypoints(c, expressionPoseMap, commandNames));
+    case 'sequence': {
+      const out: DriveWaypoint[] = [];
+      let gap = false;
+      for (const child of node.children) {
+        const wps = extractWaypoints(child, expressionPoseMap, commandNames);
+        if (wps.length === 0) { gap = true; continue; }
+        if (gap) wps[0] = { ...wps[0], stopBefore: true };
+        gap = false;
+        out.push(...wps);
+      }
+      return out;
+    }
 
     case 'parallel':
     case 'race':

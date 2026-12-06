@@ -342,6 +342,37 @@ describe('tree walking', () => {
   });
 });
 
+describe('stopBefore', () => {
+  it('marks a drive that follows another command in a sequence', () => {
+    const wp = extractWaypoints(seq(
+      driveToPose('frc::Pose2d{1_m, 0_m, 0_deg}'),
+      leaf('cmd::AutonomousShoot(5_s)'),
+      driveToPose('frc::Pose2d{3_m, 0_m, 0_deg}'),
+      driveToPose('frc::Pose2d{4_m, 0_m, 0_deg}'),
+    ));
+    expect(wp.map(w => !!w.stopBefore)).toEqual([false, true, false]);
+  });
+
+  it('does not mark drives that run alongside other commands', () => {
+    const node = seq(
+      driveToPose('frc::Pose2d{1_m, 0_m, 0_deg}'),
+      {
+        type: 'parallel', id: 'p',
+        children: [driveToPose('frc::Pose2d{2_m, 1_m, 0_deg}'), leaf('SubIntake::GetInstance().IntakeOn()')],
+      } as ParallelNode,
+    );
+    expect(extractWaypoints(node).map(w => !!w.stopBefore)).toEqual([false, false]);
+  });
+
+  it('marks the first drive of a nested sequence that starts with another command', () => {
+    const node = seq(
+      driveToPose('frc::Pose2d{1_m, 0_m, 0_deg}'),
+      seq(leaf('cmd::AutonomousShoot(5_s)'), driveToPose('frc::Pose2d{3_m, 0_m, 0_deg}')),
+    );
+    expect(extractWaypoints(node).map(w => !!w.stopBefore)).toEqual([false, true]);
+  });
+});
+
 // ─── Constant resolution ─────────────────────────────────────────────────────
 
 describe('expression pose resolution', () => {

@@ -7,6 +7,8 @@ import { FileSidebar } from './components/FileSidebar';
 import { CommandPanel } from './components/CommandPanel';
 import { Viewer } from './components/Viewer';
 import { DEFAULT_DRIVE_COMMANDS } from './parser/driveToPoseParser';
+import { extractDriveConfig, buildDriveConfig, DEFAULT_DRIVE_CONFIG } from './sim/driveConfig';
+import type { DriveConfig, DriveConfigPart } from './sim/driveConfig';
 
 // ─── File system helpers ──────────────────────────────────────────────────────
 
@@ -59,6 +61,8 @@ function sortFiles(files: ParsedFile[]): ParsedFile[] {
 export default function App() {
   const [files, setFiles] = useState<ParsedFile[]>([]);
   const [expressionPoseMap, setExpressionPoseMap] = useState<ExpressionPoseMap>(new Map());
+  // Drivebase constants (DrivebaseConfig.h) used to simulate drive paths.
+  const [driveConfig, setDriveConfig] = useState<DriveConfig>(DEFAULT_DRIVE_CONFIG);
 
   // Names of functions to treat as "drive to pose" commands — persisted so the
   // user's additions (e.g. AutonomousDriveTo) survive reloads.
@@ -113,6 +117,8 @@ export default function App() {
   // Map<filePath, Pose2dConstant[]> — per-file pose cache; avoids re-reading
   // all files when only one changes during polling.
   const posesByFileRef = useRef<Map<string, Pose2dConstant[]>>(new Map());
+  // Map<filePath, DriveConfigPart> — drivebase constants found in each file.
+  const driveConfigByFileRef = useRef<Map<string, DriveConfigPart>>(new Map());
   // Guard against concurrent poll invocations.
   const pollingRef = useRef(false);
 
@@ -130,6 +136,7 @@ export default function App() {
   const loadFromHandle = useCallback(async (handle: FileSystemDirectoryHandle) => {
     lastModifiedRef.current.clear();
     posesByFileRef.current.clear();
+    driveConfigByFileRef.current.clear();
     const parsed: ParsedFile[] = [];
     for await (const { handle: fh, path } of walkSourceFiles(handle)) {
       try {
@@ -137,6 +144,7 @@ export default function App() {
         lastModifiedRef.current.set(path, file.lastModified);
         const code = await file.text();
         posesByFileRef.current.set(path, extractPose2dConstants(code));
+        driveConfigByFileRef.current.set(path, extractDriveConfig(code));
         if (!isHeaderFile(file.name)) {
           const result = parseFile(file.name, path, code);
           if (result.functions.length > 0) parsed.push(result);
@@ -145,6 +153,7 @@ export default function App() {
     }
     setFiles(sortFiles(parsed));
     setExpressionPoseMap(buildExpressionPoseMap([...posesByFileRef.current.values()].flat()));
+    setDriveConfig(buildDriveConfig([...driveConfigByFileRef.current.values()]));
     setSelectedFilePath(null);
     setSelectedCommandName(null);
   }, []);
@@ -168,12 +177,14 @@ export default function App() {
     setWatching(false);
     lastModifiedRef.current.clear();
     posesByFileRef.current.clear();
+    driveConfigByFileRef.current.clear();
     const parsed: ParsedFile[] = [];
     for (const file of Array.from(fileList).filter(f => SOURCE_EXTS.some(ext => f.name.endsWith(ext)))) {
       try {
         const path = (file as File & { webkitRelativePath: string }).webkitRelativePath || file.name;
         const code = await file.text();
         posesByFileRef.current.set(path, extractPose2dConstants(code));
+        driveConfigByFileRef.current.set(path, extractDriveConfig(code));
         if (!isHeaderFile(file.name)) {
           const result = parseFile(file.name, path, code);
           if (result.functions.length > 0) parsed.push(result);
@@ -182,6 +193,7 @@ export default function App() {
     }
     setFiles(sortFiles(parsed));
     setExpressionPoseMap(buildExpressionPoseMap([...posesByFileRef.current.values()].flat()));
+    setDriveConfig(buildDriveConfig([...driveConfigByFileRef.current.values()]));
     setSelectedFilePath(null);
     setSelectedCommandName(null);
   }, []);
@@ -206,6 +218,7 @@ export default function App() {
           try {
             const code = await file.text();
             posesByFileRef.current.set(path, extractPose2dConstants(code));
+            driveConfigByFileRef.current.set(path, extractDriveConfig(code));
             constantsChanged = true;
             if (!isHeaderFile(file.name)) {
               const result = parseFile(file.name, path, code);
@@ -213,6 +226,7 @@ export default function App() {
             }
           } catch {
             posesByFileRef.current.delete(path);
+            driveConfigByFileRef.current.delete(path);
             constantsChanged = true;
             if (!isHeaderFile(file.name)) {
               updates.push({ path, parsed: null });
@@ -232,6 +246,7 @@ export default function App() {
 
         if (constantsChanged) {
           setExpressionPoseMap(buildExpressionPoseMap([...posesByFileRef.current.values()].flat()));
+          setDriveConfig(buildDriveConfig([...driveConfigByFileRef.current.values()]));
         }
       } finally {
         pollingRef.current = false;
@@ -317,7 +332,7 @@ export default function App() {
           />
         </>
       )}
-      <Viewer command={selectedCommand} expressionPoseMap={expressionPoseMap} driveCommandNames={driveCommandNames} />
+      <Viewer command={selectedCommand} expressionPoseMap={expressionPoseMap} driveCommandNames={driveCommandNames} driveConfig={driveConfig} />
     </div>
   );
 }

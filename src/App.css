@@ -705,6 +705,38 @@ code {
   cursor: pointer;
 }
 
+.sim-setting {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.sim-setting input,
+.sim-setting select {
+  background: var(--panel-bg);
+  color: var(--text);
+  border: 1px solid var(--border-light);
+  border-radius: 4px;
+  font-size: 12px;
+  padding: 2px 4px;
+}
+
+.sim-setting input {
+  width: 44px;
+  text-align: right;
+  /* Hide the spinner arrows: they cover the value in Chrome. Arrow keys still step. */
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
+
+.sim-setting input::-webkit-inner-spin-button,
+.sim-setting input::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
 .alliance-toggle {
   display: flex;
   border: 1px solid var(--border-light);
